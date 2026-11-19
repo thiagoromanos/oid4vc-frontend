@@ -45,7 +45,8 @@ export default function ProofPresentationTab({ storedCreds = [] }) {
   const [selectedHistoryRecord, setSelectedHistoryRecord] = useState(null);
 
   // Ref to track current presentation id for polling without re-creating intervals
-  const presentationIdRef = useRef(null);
+  const [activePresentationId, setActivePresentationId] = useState<string | null>(null);
+  const presentationIdRef = useRef<string | null>(null);
 
   // Helper to clean attribute names into valid JSONPath property names
   const cleanFieldName = (f) => {
@@ -236,6 +237,7 @@ export default function ProofPresentationTab({ storedCreds = [] }) {
       console.log('[DEBUG FRONTEND] Presentation request created successfully:', res.data);
       const result = res.data;
       presentationIdRef.current = result.presentation_id;
+      setActivePresentationId(result.presentation_id);
       setPresentationResult(result);
       fetchHistory();
     } catch (err) {
@@ -248,60 +250,7 @@ export default function ProofPresentationTab({ storedCreds = [] }) {
     }
   };
 
-  // Poll presentation status — uses ref to avoid stale closure issues
-  const pollPresentationStatus = useCallback(async (presId) => {
-    if (!presId) return;
-    setPollingStatus(true);
-    try {
-      const res = await axios.get(`/api/presentation/records/${presId}`);
-      console.log(`[DEBUG FRONTEND] Poll presentation status for ${presId}:`, res.data);
-      if (res.data) {
-        setPresentationResult(prev => {
-          if (!prev) {
-            return {
-              presentation_id: presId,
-              presentationRecord: res.data,
-              status: res.data.status || res.data.state
-            };
-          }
-          return {
-            ...prev,
-            presentationRecord: res.data,
-            status: res.data.status || res.data.state
-          };
-        });
-      }
-    } catch (err) {
-      console.error('[DEBUG FRONTEND] Status check error:', err);
-    } finally {
-      setPollingStatus(false);
-    }
-  }, []);
-
-  // Get current record normalized
-  const getCurrentRecord = () => {
-    if (!presentationResult) return null;
-    return presentationResult.presentationRecord || presentationResult;
-  };
-
-  const currentRecord = getCurrentRecord();
-  const currentStatus = currentRecord?.status || currentRecord?.state || presentationResult?.status;
-  const isTerminalState = currentStatus === 'presentation-valid' || currentStatus === 'presentation-invalid';
-
-  // Auto-polling interval
-  useEffect(() => {
-    const presId = presentationIdRef.current;
-    if (!presId || isTerminalState) return;
-
-    const interval = setInterval(() => {
-      pollPresentationStatus(presId);
-    }, 2000);
-
-    return () => clearInterval(interval);
-  }, [isTerminalState, pollPresentationStatus, presentationResult]);
-
-  // Fetch Presentation History
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
       const res = await axios.get('/api/presentation/records');
@@ -317,21 +266,135 @@ export default function ProofPresentationTab({ storedCreds = [] }) {
     } finally {
       setLoadingHistory(false);
     }
+  }, []);
+
+  // Poll presentation status from ACA-Py via the backend record endpoint.
+  const pollPresentationStatus = useCallback(async (presId, { silent }: { silent?: boolean } = {}) => {
+    if (!presId) return;
+    if (!silent) setPollingStatus(true);
+    try {
+      const res = await axios.get(`/api/presentation/records/${presId}`);
+      console.log(`[DEBUG FRONTEND] Poll presentation status for ${presId}:`, res.data);
+      if (res.data) {
+        const newStatus = res.data.status || res.data.state;
+        setPresentationResult(prev => {
+          if (!prev) {
+            return {
+              presentation_id: presId,
+              presentationRecord: res.data,
+              status: newStatus
+            };
+          }
+          return {
+            ...prev,
+            presentationRecord: res.data,
+            status: newStatus
+          };
+        });
+        if (newStatus === 'presentation-valid' || newStatus === 'presentation-invalid') {
+          fetchHistory();
+        }
+      }
+    } catch (err) {
+      console.error('[DEBUG FRONTEND] Status check error:', err);
+    } finally {
+      if (!silent) setPollingStatus(false);
+    }
+  }, [fetchHistory]);
+
+  // Get current record normalized
+  const getCurrentRecord = () => {
+    if (!presentationResult) return null;
+    return presentationResult.presentationRecord || presentationResult;
   };
+
+  const currentRecord = getCurrentRecord();
+  const currentStatus = currentRecord?.status || currentRecord?.state || presentationResult?.status;
+  const isTerminalState = currentStatus === 'presentation-valid' || currentStatus === 'presentation-invalid';
+
+  // Poll ACA-Py through the backend until the presentation reaches a terminal state.
+  useEffect(() => {
+    if (!activePresentationId || isTerminalState) return;
+
+    pollPresentationStatus(activePresentationId, { silent: true });
+    const interval = setInterval(() => {
+      pollPresentationStatus(activePresentationId, { silent: true });
+    }, 2000);
+
+    return () => clearInterval(interval);
+  }, [activePresentationId, isTerminalState, pollPresentationStatus]);
+
+  // Listen for real-time presentation status from ACA-Py webhooks via Server-Sent Events (SSE)
+  useEffect(() => {
+    if (!activePresentationId || isTerminalState) return;
+
+    console.log(`[FRONTEND] Subscribing to SSE webhook events for presentation: ${activePresentationId}`);
+    const presDefParam = presentationResult?.pres_def_id || presentationResult?.raw?.pres_def_id;
+    const sseUrl = `/api/events?presentation_id=${encodeURIComponent(activePresentationId)}${presDefParam ? `&pres_def_id=${encodeURIComponent(presDefParam)}` : ''}`;
+    const eventSource = new EventSource(sseUrl);
+
+    eventSource.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        console.log('[FRONTEND] Received SSE webhook event:', payload);
+        const newStatus = payload.status || payload.state;
+        if (!newStatus) return;
+        if (payload.topic === 'oid4vp' || payload.presentation_id === activePresentationId) {
+          const claims = payload.verified_claims;
+          const verified = payload.verified;
+
+          setPresentationResult(prev => {
+            const prevRec = prev?.presentationRecord || prev || {};
+            return {
+              ...prev,
+              presentation_id: activePresentationId,
+              status: newStatus,
+              verified: verified !== undefined ? verified : prevRec.verified,
+              verified_claims: claims || prevRec.verified_claims,
+              presentationRecord: {
+                ...prevRec,
+                status: newStatus,
+                verified: verified !== undefined ? verified : prevRec.verified,
+                verified_claims: claims || prevRec.verified_claims,
+                raw_record: payload.data || prevRec.raw_record
+              }
+            };
+          });
+
+          // If reached terminal state, refresh history list
+          if (newStatus === 'presentation-valid' || newStatus === 'presentation-invalid') {
+            fetchHistory();
+          }
+        }
+      } catch (err) {
+        console.error('[FRONTEND] Error parsing SSE event:', err);
+      }
+    };
+
+    eventSource.onerror = (err) => {
+      console.warn('[FRONTEND] SSE connection notice:', err);
+    };
+
+    return () => {
+      console.log(`[FRONTEND] Closing SSE connection for ${activePresentationId}`);
+      eventSource.close();
+    };
+  }, [activePresentationId, isTerminalState, presentationResult?.pres_def_id, presentationResult?.raw?.pres_def_id, fetchHistory]);
 
   useEffect(() => {
     if (activeSubTab === 'history') {
       fetchHistory();
     }
-  }, [activeSubTab]);
+  }, [activeSubTab, fetchHistory]);
 
   const handleDeletePresentation = async (presId) => {
     if (!window.confirm(`Delete presentation record ${presId}?`)) return;
     try {
       await axios.delete(`/api/presentation/records/${presId}`);
       fetchHistory();
-      if (presentationResult?.presentation_id === presId || presentationIdRef.current === presId) {
+      if (presentationResult?.presentation_id === presId || presentationIdRef.current === presId || activePresentationId === presId) {
         presentationIdRef.current = null;
+        setActivePresentationId(null);
         setPresentationResult(null);
       }
     } catch (err) {

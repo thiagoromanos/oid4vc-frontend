@@ -47,6 +47,51 @@ export default function CreateExchangeTab({ selectedCredId, storedCreds, selecte
     }
   }, [activeSubTab]);
 
+  // Listen for real-time issuance status from ACA-Py webhooks via Server-Sent Events (SSE)
+  useEffect(() => {
+    const exId = exchangeResult?.exchange_id;
+    const isIssued = exchangeResult?.state === 'issued' || exchangeResult?.status === 'issued';
+    if (!exId || isIssued) return;
+
+    console.log(`[FRONTEND] Subscribing to SSE webhook events for exchange: ${exId}`);
+    const eventSource = new EventSource(`/api/events?exchange_id=${encodeURIComponent(exId)}`);
+
+    eventSource.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        console.log('[FRONTEND] Received SSE issuance webhook event:', payload);
+        if (payload.topic === 'oid4vci' || payload.exchange_id === exId || payload.state || payload.status) {
+          const newState = payload.state || payload.status;
+          setExchangeResult((prev: any) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              state: newState,
+              status: newState,
+              exchangeRecord: {
+                ...(prev.exchangeRecord || {}),
+                state: newState,
+                status: newState
+              }
+            };
+          });
+          fetchExchanges();
+        }
+      } catch (err) {
+        console.error('[FRONTEND] Error parsing SSE event:', err);
+      }
+    };
+
+    eventSource.onerror = (err) => {
+      console.warn('[FRONTEND] SSE issuance connection notice:', err);
+    };
+
+    return () => {
+      console.log(`[FRONTEND] Closing SSE connection for exchange ${exId}`);
+      eventSource.close();
+    };
+  }, [exchangeResult?.exchange_id, exchangeResult?.state, exchangeResult?.status]);
+
   const buildPayload = () => {
     const credential_subject = {};
     Object.keys(attributeValues).forEach((key) => {
@@ -420,6 +465,21 @@ export default function CreateExchangeTab({ selectedCredId, storedCreds, selecte
                       <span className="label-hint">Supported Cred ID:</span>
                       <p style={{ fontWeight: 600 }}>{currentCredId}</p>
                     </div>
+
+                    <div>
+                      <span className="label-hint">Issuance Status:</span>
+                      <p style={{ marginTop: '4px' }}>
+                        {(exchangeResult.state === 'issued' || exchangeResult.status === 'issued') ? (
+                          <span className="badge badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 8px', fontSize: '0.8rem' }}>
+                            <CheckCircle className="w-3.5 h-3.5 text-emerald-400" /> Credential Issued!
+                          </span>
+                        ) : (
+                          <span className="badge badge-info" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 8px', fontSize: '0.8rem' }}>
+                            <Clock className="w-3.5 h-3.5 text-blue-400 animate-spin" /> Awaiting wallet scan...
+                          </span>
+                        )}
+                      </p>
+                    </div>
                   </div>
 
                   {/* QR Code Container */}
@@ -470,6 +530,13 @@ export default function CreateExchangeTab({ selectedCredId, storedCreds, selecte
                       <span>Exchange created, but no credential_offer URI was returned by <code>GET /oid4vci/credential-offer</code>.</span>
                     </div>
                   )}
+
+                  {(exchangeResult.state === 'issued' || exchangeResult.status === 'issued') && (
+                    <div className="banner banner-success" style={{ marginTop: '16px' }}>
+                      <CheckCircle className="w-5 h-5 text-emerald-400" />
+                      <span><strong>Credential Issued!</strong> The wallet has redeemed the offer and successfully received the credential.</span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -513,6 +580,11 @@ export default function CreateExchangeTab({ selectedCredId, storedCreds, selecte
                     <span style={{ minWidth: 0 }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
                         <span className="badge badge-green">Exchange</span>
+                        {(ex.state === 'issued' || ex.status === 'issued') ? (
+                          <span className="badge badge-success" style={{ fontSize: '0.75rem', padding: '2px 8px' }}>Issued</span>
+                        ) : (
+                          <span className="badge badge-purple" style={{ fontSize: '0.75rem', padding: '2px 8px' }}>{ex.state || ex.status || 'Offer'}</span>
+                        )}
                         <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{new Date(ex.createdAt).toLocaleString()}</span>
                       </span>
                       <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-primary)' }}>
@@ -549,6 +621,14 @@ export default function CreateExchangeTab({ selectedCredId, storedCreds, selecte
                   <div>
                     <p style={{ marginBottom: '14px', color: 'var(--text-secondary)' }}>Created {new Date(selectedExchange.createdAt).toLocaleString()}</p>
                     <p style={{ marginBottom: '14px', overflowWrap: 'anywhere' }}>Exchange ID: <code>{selectedExchange.exchange_id}</code></p>
+                    <p style={{ marginBottom: '14px', overflowWrap: 'anywhere' }}>
+                      Status:{' '}
+                      {(selectedExchange.state === 'issued' || selectedExchange.status === 'issued') ? (
+                        <span className="badge badge-success" style={{ fontSize: '0.8rem', padding: '2px 8px' }}>Issued</span>
+                      ) : (
+                        <span className="badge badge-purple" style={{ fontSize: '0.8rem', padding: '2px 8px' }}>{selectedExchange.state || selectedExchange.status || 'Offer Created'}</span>
+                      )}
+                    </p>
                     <p style={{ marginBottom: '16px', overflowWrap: 'anywhere' }}>Supported Credential: <strong>{selectedExchange.supported_cred_id}</strong></p>
                     <div className="sub-card">
                       <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '8px' }}>Request payload</span>

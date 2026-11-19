@@ -58,8 +58,15 @@ export default function ExchangeHistoryTab() {
             {exchanges.map((ex) => (
               <div key={ex._id || ex.exchange_id} className="cred-card">
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-                    <span className="badge badge-green">Exchange</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <span className="badge badge-green">Exchange</span>
+                      {(ex.state === 'issued' || ex.status === 'issued') ? (
+                        <span className="badge badge-success" style={{ fontSize: '0.75rem', padding: '2px 8px' }}>Issued</span>
+                      ) : (
+                        <span className="badge badge-purple" style={{ fontSize: '0.75rem', padding: '2px 8px' }}>{ex.state || ex.status || 'Offer'}</span>
+                      )}
+                    </div>
                     <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                       {new Date(ex.createdAt).toLocaleString()}
                     </span>

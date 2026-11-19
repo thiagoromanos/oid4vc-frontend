@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,359 @@ import (
 
 // In-memory cache for presentation records (as in JS demo)
 var presentationCache sync.Map
+
+// --- SSE & WEBHOOK REALTIME EVENT BROKER ---
+
+// SSEEvent represents a real-time event sent to frontend via Server-Sent Events.
+type SSEEvent struct {
+	Topic          string      `json:"topic"`
+	ID             string      `json:"id,omitempty"`
+	ExchangeID     string      `json:"exchange_id,omitempty"`
+	PresentationID string      `json:"presentation_id,omitempty"`
+	PresDefID      string      `json:"pres_def_id,omitempty"`
+	DCQLQueryID    string      `json:"dcql_query_id,omitempty"`
+	State          string      `json:"state,omitempty"`
+	Status         string      `json:"status,omitempty"`
+	Verified       *bool       `json:"verified,omitempty"`
+	VerifiedClaims interface{} `json:"verified_claims,omitempty"`
+	Errors         interface{} `json:"errors,omitempty"`
+	Data           interface{} `json:"data,omitempty"`
+}
+
+type sseSubscriber struct {
+	id    string
+	topic string
+}
+
+// EventBroker manages SSE client subscriptions.
+type EventBroker struct {
+	sync.RWMutex
+	subscribers map[chan SSEEvent]sseSubscriber
+}
+
+var eventBroker = &EventBroker{
+	subscribers: make(map[chan SSEEvent]sseSubscriber),
+}
+
+func (b *EventBroker) Subscribe(ch chan SSEEvent, id, topic string) {
+	b.Lock()
+	defer b.Unlock()
+	b.subscribers[ch] = sseSubscriber{id: id, topic: topic}
+}
+
+func (b *EventBroker) Unsubscribe(ch chan SSEEvent) {
+	b.Lock()
+	defer b.Unlock()
+	delete(b.subscribers, ch)
+	close(ch)
+}
+
+func (b *EventBroker) Publish(event SSEEvent) {
+	b.RLock()
+	defer b.RUnlock()
+	for ch, sub := range b.subscribers {
+		if sub.topic != "" && sub.topic != event.Topic {
+			continue
+		}
+		if sub.id != "" &&
+			sub.id != event.ID &&
+			sub.id != event.ExchangeID &&
+			sub.id != event.PresentationID &&
+			sub.id != event.PresDefID &&
+			sub.id != event.DCQLQueryID {
+			continue
+		}
+		select {
+		case ch <- event:
+		default:
+			log.Printf("[eventBroker] Channel full, dropping event for subscriber")
+		}
+	}
+}
+
+// handleWebhook handles webhooks dispatched from ACA-Py for issuance and presentation.
+func handleWebhook(c *gin.Context) {
+	topicParam := c.Param("topic")
+	fullPath := c.Request.URL.Path
+	walletID := c.GetHeader("x-wallet-id")
+
+	var body map[string]interface{}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		log.Printf("[webhook] Failed to parse JSON body from %s: %v", fullPath, err)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid json"})
+		return
+	}
+
+	log.Printf("[webhook] Incoming webhook: path=%s topic=%s wallet_id=%s body=%+v", fullPath, topicParam, walletID, body)
+
+	isOID4VCI := strings.Contains(fullPath, "oid4vci") || strings.Contains(topicParam, "oid4vci") || body["exchange_id"] != nil
+	isOID4VP := strings.Contains(fullPath, "oid4vp") || strings.Contains(topicParam, "oid4vp") || body["presentation_id"] != nil || body["pres_def_id"] != nil || body["dcql_query_id"] != nil
+
+	if isOID4VCI {
+		handleOID4VCIWebhook(c.Request.Context(), body)
+	}
+	if isOID4VP {
+		handleOID4VPWebhook(c.Request.Context(), body)
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+func handleOID4VCIWebhook(ctx context.Context, body map[string]interface{}) {
+	exchangeID, _ := body["exchange_id"].(string)
+	if exchangeID == "" {
+		log.Printf("[webhook][oid4vci] No exchange_id in webhook body")
+		return
+	}
+	state, _ := body["state"].(string)
+	if state == "" {
+		state, _ = body["status"].(string)
+	}
+
+	log.Printf("[webhook][oid4vci] Exchange %s state updated to: %s", exchangeID, state)
+
+	if db != nil {
+		coll := db.Collection("exchange_records")
+		now := time.Now()
+		update := bson.M{
+			"$set": bson.M{
+				"state":      state,
+				"status":     state,
+				"raw_record": body,
+				"updatedAt":  now,
+			},
+		}
+		opts := options.FindOneAndUpdate().SetUpsert(false).SetReturnDocument(options.After)
+		var updated ExchangeRecord
+		err := coll.FindOneAndUpdate(ctx, bson.M{"exchange_id": exchangeID}, update, opts).Decode(&updated)
+		if err != nil {
+			log.Printf("[webhook][oid4vci] Notice: exchange %s not found in mongo or error: %v", exchangeID, err)
+		}
+	}
+
+	eventBroker.Publish(SSEEvent{
+		Topic:      "oid4vci",
+		ID:         exchangeID,
+		ExchangeID: exchangeID,
+		State:      state,
+		Status:     state,
+		Data:       body,
+	})
+}
+
+func handleOID4VPWebhook(ctx context.Context, body map[string]interface{}) {
+	presentationID, _ := body["presentation_id"].(string)
+	presDefID, _ := body["pres_def_id"].(string)
+	dcqlQueryID, _ := body["dcql_query_id"].(string)
+
+	if presentationID == "" && presDefID != "" {
+		if val, ok := presentationCache.Load(presDefID); ok {
+			if m, ok := val.(map[string]interface{}); ok {
+				presentationID, _ = m["presentation_id"].(string)
+			}
+		}
+	}
+	if presentationID == "" && dcqlQueryID != "" {
+		if val, ok := presentationCache.Load(dcqlQueryID); ok {
+			if m, ok := val.(map[string]interface{}); ok {
+				presentationID, _ = m["presentation_id"].(string)
+			}
+		}
+	}
+
+	if presentationID == "" && db != nil {
+		coll := db.Collection("presentation_records")
+		var existing PresentationRecord
+		var filter bson.M
+		if presDefID != "" {
+			filter = bson.M{"pres_def_id": presDefID}
+		} else if dcqlQueryID != "" {
+			filter = bson.M{"dcql_query_id": dcqlQueryID}
+		}
+		if filter != nil && coll.FindOne(ctx, filter).Decode(&existing) == nil {
+			presentationID = existing.PresentationID
+		}
+	}
+
+	state, _ := body["state"].(string)
+	if state == "" {
+		state, _ = body["status"].(string)
+	}
+	var verified *bool
+	if v, ok := body["verified"].(bool); ok {
+		verified = &v
+	}
+	claims := body["matched_credentials"]
+	if claims == nil {
+		claims = body["verified_claims"]
+	}
+
+	log.Printf("[webhook][oid4vp] Presentation %s (presDef=%s, dcql=%s) state: %s, verified: %v",
+		presentationID, presDefID, dcqlQueryID, state, verified)
+
+	now := time.Now()
+	setFields := bson.M{
+		"status":     state,
+		"raw_record": body,
+		"updatedAt":  now,
+	}
+	if verified != nil {
+		setFields["verified"] = *verified
+	}
+	if claims != nil {
+		setFields["verified_claims"] = claims
+	}
+	if errs, ok := body["errors"]; ok && errs != nil {
+		setFields["errors"] = errs
+	}
+
+	filter := bson.M{}
+	if presentationID != "" {
+		filter["presentation_id"] = presentationID
+	} else if presDefID != "" {
+		filter["pres_def_id"] = presDefID
+	} else if dcqlQueryID != "" {
+		filter["dcql_query_id"] = dcqlQueryID
+	}
+
+	if len(filter) > 0 && db != nil {
+		coll := db.Collection("presentation_records")
+		opts := options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)
+		var updated PresentationRecord
+		if err := coll.FindOneAndUpdate(ctx, filter, bson.M{"$set": setFields}, opts).Decode(&updated); err == nil {
+			if presentationID == "" && updated.PresentationID != "" {
+				presentationID = updated.PresentationID
+			}
+			if presDefID == "" && updated.PresDefID != "" {
+				presDefID = updated.PresDefID
+			}
+			if dcqlQueryID == "" && updated.DCQLQueryID != "" {
+				dcqlQueryID = updated.DCQLQueryID
+			}
+		}
+	}
+
+	eventBroker.Publish(SSEEvent{
+		Topic:          "oid4vp",
+		ID:             presentationID,
+		PresentationID: presentationID,
+		PresDefID:      presDefID,
+		DCQLQueryID:    dcqlQueryID,
+		State:          state,
+		Status:         state,
+		Verified:       verified,
+		VerifiedClaims: claims,
+		Errors:         body["errors"],
+		Data:           body,
+	})
+}
+
+// handleSSEEvents streams real-time issuance and presentation events to clients.
+func handleSSEEvents(c *gin.Context) {
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("Transfer-Encoding", "chunked")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Writer.Flush()
+
+	presID := c.Query("presentation_id")
+	exchangeID := c.Query("exchange_id")
+	id := c.Query("id")
+	topic := c.Query("topic")
+	presDefID := c.Query("pres_def_id")
+
+	targetID := id
+	if targetID == "" {
+		if presID != "" {
+			targetID = presID
+		} else if exchangeID != "" {
+			targetID = exchangeID
+		} else if presDefID != "" {
+			targetID = presDefID
+		}
+	}
+
+	sendEvent := func(evt SSEEvent) {
+		bytesData, err := json.Marshal(evt)
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", string(bytesData))
+		c.Writer.Flush()
+	}
+
+	// Immediately stream current state if found in Mongo
+	if db != nil {
+		if presID != "" || presDefID != "" || (targetID != "" && topic != "oid4vci") {
+			lookupPresID := presID
+			if lookupPresID == "" {
+				lookupPresID = targetID
+			}
+			filter := bson.M{"presentation_id": lookupPresID}
+			if presID == "" && presDefID != "" {
+				filter = bson.M{"pres_def_id": presDefID}
+			}
+			var prec PresentationRecord
+			if err := db.Collection("presentation_records").FindOne(c.Request.Context(), filter).Decode(&prec); err == nil {
+				sendEvent(SSEEvent{
+					Topic:          "oid4vp",
+					ID:             prec.PresentationID,
+					PresentationID: prec.PresentationID,
+					PresDefID:      prec.PresDefID,
+					DCQLQueryID:    prec.DCQLQueryID,
+					State:          prec.Status,
+					Status:         prec.Status,
+					Verified:       prec.Verified,
+					VerifiedClaims: prec.VerifiedClaims,
+					Errors:         prec.Errors,
+					Data:           prec.RawRecord,
+				})
+			}
+		}
+		if exchangeID != "" || (targetID != "" && topic == "oid4vci") {
+			lookupExID := exchangeID
+			if lookupExID == "" {
+				lookupExID = targetID
+			}
+			var erec ExchangeRecord
+			if err := db.Collection("exchange_records").FindOne(c.Request.Context(), bson.M{"exchange_id": lookupExID}).Decode(&erec); err == nil {
+				sendEvent(SSEEvent{
+					Topic:      "oid4vci",
+					ID:         erec.ExchangeID,
+					ExchangeID: erec.ExchangeID,
+					State:      erec.State,
+					Status:     erec.Status,
+					Data:       erec.RawRecord,
+				})
+			}
+		}
+	}
+
+	clientChan := make(chan SSEEvent, 32)
+	eventBroker.Subscribe(clientChan, targetID, topic)
+	defer eventBroker.Unsubscribe(clientChan)
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case evt, ok := <-clientChan:
+			if !ok {
+				return
+			}
+			sendEvent(evt)
+		case <-ticker.C:
+			if _, err := c.Writer.WriteString(": ping\n\n"); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		}
+	}
+}
 
 // --- CONFIG ENDPOINTS ---
 
@@ -51,6 +406,9 @@ func handlePostConfig(c *gin.Context) {
 	}
 	if val, ok := body["adminApiKey"].(string); ok {
 		config.AdminAPIKey = val
+	}
+	if val, ok := body["webhookUrl"].(string); ok {
+		config.WebhookURL = val
 	}
 	if val, ok := body["authServerUrl"].(string); ok {
 		config.AuthServerURL = val
@@ -184,13 +542,31 @@ func handleCreateTenant(c *gin.Context) {
 	if val, ok := reqBody["wallet_type"].(string); ok && val != "" {
 		walletType = val
 	}
+	resolvedWebhookURL := ""
+	if val, ok := reqBody["wallet_webhook"].(string); ok && strings.TrimSpace(val) != "" {
+		resolvedWebhookURL = strings.TrimSpace(val)
+	} else if config.WebhookURL != "" {
+		resolvedWebhookURL = config.WebhookURL
+	} else if env := os.Getenv("WEBHOOK_URL"); env != "" {
+		resolvedWebhookURL = env
+	} else {
+		resolvedWebhookURL = "http://localhost:5000/api/webhook"
+	}
+
 	walletWebhook := []string{}
-	if val, ok := reqBody["wallet_webhook"].(string); ok && val != "" {
-		walletWebhook = append(walletWebhook, val)
+	if resolvedWebhookURL != "" {
+		walletWebhook = append(walletWebhook, resolvedWebhookURL)
+	}
+	if rawList, ok := reqBody["wallet_webhook_urls"].([]interface{}); ok {
+		for _, item := range rawList {
+			if s, ok := item.(string); ok && s != "" && s != resolvedWebhookURL {
+				walletWebhook = append(walletWebhook, s)
+			}
+		}
 	}
 
 	// ── STEP 1: Create Wallet / Tenant ──
-	logEntry("Step 1: Creating ACA-Py subwallet via POST /multitenancy/wallet", nil)
+	logEntry(fmt.Sprintf("Step 1: Creating ACA-Py subwallet via POST /multitenancy/wallet (webhook: %s)", resolvedWebhookURL), nil)
 	walletReqBody := map[string]interface{}{
 		"wallet_name":         walletName,
 		"wallet_key":          walletKey,
@@ -468,6 +844,7 @@ func handleCreateTenant(c *gin.Context) {
 		WalletName: retWalletName,
 		Label:      label,
 		Token:      token,
+		WebhookURL: resolvedWebhookURL,
 		CreatedAt:  time.Now(),
 	}
 	if resolvedAuthServerURL != "" {
@@ -1204,15 +1581,24 @@ func handleCreateExchange(c *gin.Context) {
 		}
 	}
 
+	state, _ := exchangeRecord["state"].(string)
+	if state == "" {
+		state = "offer"
+	}
+
+	now := time.Now()
 	savedExchange := ExchangeRecord{
 		ExchangeID:        exchangeID,
 		SupportedCredID:   supportedCredID,
 		CredentialSubject: credSubject,
 		CredentialOffer:   credentialOffer,
+		State:             state,
+		Status:            state,
 		RequestPayload:    payload,
 		OfferData:         offerData,
 		RawRecord:         exchangeRecord,
-		CreatedAt:         time.Now(),
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 
 	coll := db.Collection("exchange_records")
@@ -1475,6 +1861,15 @@ func extractStringPath(data map[string]interface{}, paths ...string) string {
 
 func handleGetPresentationRecordByID(c *gin.Context) {
 	presentationID := c.Param("presentation_id")
+	coll := db.Collection("presentation_records")
+	var existing PresentationRecord
+	errFind := coll.FindOne(c.Request.Context(), bson.M{"presentation_id": presentationID}).Decode(&existing)
+	if errFind == nil && (existing.Status == "presentation-valid" || existing.Status == "presentation-invalid") {
+		// Terminal verified status already stored in MongoDB via webhook, avoid querying ACA-Py
+		c.JSON(http.StatusOK, presentationRecordResponse(existing))
+		return
+	}
+
 	client, _, err := getAcapyClient(c.Request.Context(), nil)
 	if err != nil {
 		returnCachedPresentation(c, presentationID, err.Error())
@@ -1498,14 +1893,17 @@ func handleGetPresentationRecordByID(c *gin.Context) {
 	} else if state, ok := respData["state"].(string); ok {
 		record.Status = state
 	}
+	if v, ok := respData["verified"].(bool); ok {
+		record.Verified = &v
+	}
+	if errs, ok := respData["errors"]; ok {
+		record.Errors = errs
+	}
 	if claims := respData["verified_claims"]; claims != nil {
 		record.VerifiedClaims = claims
 	} else if claims := respData["matched_credentials"]; claims != nil {
 		record.VerifiedClaims = claims
 	}
-	var existing PresentationRecord
-	coll := db.Collection("presentation_records")
-	_ = coll.FindOne(c.Request.Context(), bson.M{"presentation_id": presentationID}).Decode(&existing)
 	if existing.CreatedAt.IsZero() {
 		record.CreatedAt = time.Now()
 	} else {
@@ -1515,6 +1913,9 @@ func handleGetPresentationRecordByID(c *gin.Context) {
 		record.RequestURI = existing.RequestURI
 		if record.VerifiedClaims == nil {
 			record.VerifiedClaims = existing.VerifiedClaims
+		}
+		if record.Verified == nil {
+			record.Verified = existing.Verified
 		}
 	}
 	opts := options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)
@@ -1547,6 +1948,12 @@ func handleGetPresentationRecords(c *gin.Context) {
 
 func presentationRecordResponse(record PresentationRecord) gin.H {
 	response := gin.H{"presentation_id": record.PresentationID, "status": record.Status, "createdAt": record.CreatedAt, "updatedAt": record.UpdatedAt}
+	if record.Verified != nil {
+		response["verified"] = *record.Verified
+	}
+	if record.Errors != nil {
+		response["errors"] = record.Errors
+	}
 	if record.VerifiedClaims != nil {
 		response["verified_claims"] = record.VerifiedClaims
 	}
@@ -1564,7 +1971,9 @@ func presentationRecordResponse(record PresentationRecord) gin.H {
 	}
 	if raw, ok := record.RawRecord.(map[string]interface{}); ok {
 		for key, value := range raw {
-			response[key] = value
+			if _, exists := response[key]; !exists {
+				response[key] = value
+			}
 		}
 	} else if record.RawRecord != nil {
 		response["raw_record"] = record.RawRecord

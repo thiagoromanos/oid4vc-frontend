@@ -12,7 +12,9 @@ export default function ConfigTab({ config, fetchConfig }) {
   const [authServerPublicUrl, setAuthServerPublicUrl] = useState(config.authServerPublicUrl || '');
   const [authServerPrivateUrl, setAuthServerPrivateUrl] = useState(config.authServerPrivateUrl || '');
   const [tenantSecret, setTenantSecret] = useState(config.tenantSecret || '');
-  const [walletWebhook, setWalletWebhook] = useState(config.walletWebhook || '');
+  const [walletWebhook, setWalletWebhook] = useState(
+    config.webhookUrl || config.walletWebhook || (typeof window !== 'undefined' ? `${window.location.origin}/api/webhook` : 'http://localhost:5000/api/webhook')
+  );
   const [savingConfig, setSavingConfig] = useState(false);
   const [configMessage, setConfigMessage] = useState(null);
 
@@ -34,6 +36,7 @@ export default function ConfigTab({ config, fetchConfig }) {
         acapyUrl,
         bearerToken,
         adminApiKey,
+        webhookUrl: walletWebhook,
         authServerUrl,
         authServerAdminToken,
         authServerPublicUrl,
@@ -259,9 +262,9 @@ export default function ConfigTab({ config, fetchConfig }) {
                 type="text"
                 value={walletWebhook}
                 onChange={(e) => setWalletWebhook(e.target.value)}
-                placeholder="http://your-webhook-url.com"
+                placeholder="http://localhost:5000/api/webhook"
               />
-              <span className="label-hint">Webhook URL for receiving notifications</span>
+              <span className="label-hint">Webhook URL dispatched to ACA-Py during tenant creation for issuance &amp; presentation events</span>
             </div>
 
             <div className="form-group">
@@ -269,6 +272,7 @@ export default function ConfigTab({ config, fetchConfig }) {
               <select value={walletType} onChange={(e) => setWalletType(e.target.value)}>
                 <option value="askar">askar</option>
                 <option value="askar-anoncreds">askar-anoncreds</option>
+                <option value="kanon-anoncreds">kanon-anoncreds</option>
               </select>
             </div>
           </div>
@@ -371,6 +375,12 @@ export default function ConfigTab({ config, fetchConfig }) {
             <div>
               <span className="label-hint">Provisioned At:</span>
               <p>{new Date(config.activeTenant.created_at).toLocaleString()}</p>
+            </div>
+            <div>
+              <span className="label-hint">Webhook URL:</span>
+              <p style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}>
+                {config.activeTenant.webhook_url || walletWebhook || 'Not configured'}
+              </p>
             </div>
           </div>
         </div>

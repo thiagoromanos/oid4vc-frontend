@@ -74,7 +74,17 @@ func main() {
 		api.GET("/presentation/records", handleGetPresentationRecords)
 		api.GET("/presentation/records/:presentation_id", handleGetPresentationRecordByID)
 		api.DELETE("/presentation/records/:presentation_id", handleDeletePresentationRecord)
+
+		// Webhook Receiver & Server-Sent Events
+		api.POST("/webhook/*topic", handleWebhook)
+		api.POST("/webhook", handleWebhook)
+		api.GET("/events", handleSSEEvents)
 	}
+
+	// Root-level Webhook and Events fallback (for ACA-Py configurations pointing directly to host:port/)
+	router.POST("/webhook/*topic", handleWebhook)
+	router.POST("/webhook", handleWebhook)
+	router.GET("/events", handleSSEEvents)
 
 	// --- STATIC ASSETS SERVING FOR PRODUCTION ---
 	frontendDist := "./frontend/dist"

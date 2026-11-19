@@ -24,6 +24,7 @@ services:
       - PORT=5000
       - MONGODB_URI=mongodb://mongodb:27017/oid4vci
       - ACAPY_URL=http://host.docker.internal:8021
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5000/api/webhook}
       # Auth-Server defaults — uncomment and set to pre-populate the UI config
       # - AUTH_SERVER_URL=http://auth-server:9000
       # - AUTH_SERVER_ADMIN_TOKEN=adminsecrettoken

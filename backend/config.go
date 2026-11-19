@@ -21,6 +21,7 @@ type ActiveTenant struct {
 	WalletName string    `bson:"wallet_name" json:"wallet_name"`
 	Label      string    `bson:"label" json:"label"`
 	Token      string    `bson:"token" json:"token"`
+	WebhookURL string    `bson:"webhook_url,omitempty" json:"webhook_url,omitempty"`
 	CreatedAt  time.Time `bson:"created_at" json:"created_at"`
 }
 
@@ -31,6 +32,7 @@ type Config struct {
 	AcapyURL             string             `bson:"acapyUrl" json:"acapyUrl"`
 	BearerToken          string             `bson:"bearerToken" json:"bearerToken"`
 	AdminAPIKey          string             `bson:"adminApiKey" json:"adminApiKey"`
+	WebhookURL           string             `bson:"webhookUrl,omitempty" json:"webhookUrl,omitempty"`
 	ActiveTenant         *ActiveTenant      `bson:"activeTenant,omitempty" json:"activeTenant,omitempty"`
 	AuthServerURL        string             `bson:"authServerUrl" json:"authServerUrl"`
 	AuthServerAdminToken string             `bson:"authServerAdminToken" json:"authServerAdminToken"`
@@ -63,10 +65,13 @@ type ExchangeRecord struct {
 	SupportedCredID   string                 `bson:"supported_cred_id" json:"supported_cred_id"`
 	CredentialSubject map[string]interface{} `bson:"credential_subject" json:"credential_subject"`
 	CredentialOffer   string                 `bson:"credential_offer" json:"credential_offer"`
+	State             string                 `bson:"state,omitempty" json:"state,omitempty"`
+	Status            string                 `bson:"status,omitempty" json:"status,omitempty"`
 	RequestPayload    map[string]interface{} `bson:"request_payload,omitempty" json:"request_payload,omitempty"`
 	OfferData         interface{}            `bson:"offer_data" json:"offer_data"`
 	RawRecord         interface{}            `bson:"raw_record,omitempty" json:"raw_record,omitempty"`
 	CreatedAt         time.Time              `bson:"createdAt" json:"createdAt"`
+	UpdatedAt         time.Time              `bson:"updatedAt,omitempty" json:"updatedAt,omitempty"`
 }
 
 // DidRecord represents ACA-Py wallet DIDs.
@@ -101,6 +106,8 @@ type PresentationRecord struct {
 	DCQLQueryID    string             `bson:"dcql_query_id,omitempty" json:"dcql_query_id,omitempty"`
 	RequestURI     string             `bson:"request_uri,omitempty" json:"request_uri,omitempty"`
 	Status         string             `bson:"status,omitempty" json:"status,omitempty"`
+	Verified       *bool              `bson:"verified,omitempty" json:"verified,omitempty"`
+	Errors         interface{}        `bson:"errors,omitempty" json:"errors,omitempty"`
 	VerifiedClaims interface{}        `bson:"verified_claims,omitempty" json:"verified_claims,omitempty"`
 	RawRecord      interface{}        `bson:"raw_record,omitempty" json:"raw_record,omitempty"`
 	CreatedAt      time.Time          `bson:"createdAt" json:"createdAt"`
@@ -147,6 +154,7 @@ func getActiveConfig(ctx context.Context) (*Config, error) {
 	envAuthServerPublicURL := getEnv("AUTH_SERVER_PUBLIC_URL", "")
 	envAuthServerPrivateURL := getEnv("AUTH_SERVER_PRIVATE_URL", "")
 	envTenantSecret := getEnv("TENANT_SECRET", "")
+	envWebhookURL := getEnv("WEBHOOK_URL", "http://localhost:5000/api/webhook")
 
 	err := coll.FindOne(ctx, bson.M{"key": "global_config"}).Decode(&config)
 	if err == mongo.ErrNoDocuments {
@@ -154,6 +162,7 @@ func getActiveConfig(ctx context.Context) (*Config, error) {
 			Key:                  "global_config",
 			AcapyURL:             envAcapyURL,
 			BearerToken:          envBearerToken,
+			WebhookURL:           envWebhookURL,
 			AuthServerURL:        envAuthServerURL,
 			AuthServerAdminToken: envAuthServerAdminToken,
 			AuthServerPublicURL:  envAuthServerPublicURL,
@@ -193,6 +202,10 @@ func getActiveConfig(ctx context.Context) (*Config, error) {
 	}
 	if config.TenantSecret == "" && envTenantSecret != "" {
 		config.TenantSecret = envTenantSecret
+		dirty = true
+	}
+	if config.WebhookURL == "" && envWebhookURL != "" {
+		config.WebhookURL = envWebhookURL
 		dirty = true
 	}
 
