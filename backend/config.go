@@ -25,13 +25,20 @@ type ActiveTenant struct {
 	CreatedAt  time.Time `bson:"created_at" json:"created_at"`
 }
 
+// HeaderKV is a custom HTTP header name/value pair applied to ACA-Py requests.
+type HeaderKV struct {
+	Name  string `bson:"name" json:"name"`
+	Value string `bson:"value" json:"value"`
+}
+
 // Config represents global system configuration saved in MongoDB.
 type Config struct {
 	ID                   primitive.ObjectID `bson:"_id,omitempty" json:"_id,omitempty"`
 	Key                  string             `bson:"key" json:"key"`
 	AcapyURL             string             `bson:"acapyUrl" json:"acapyUrl"`
 	BearerToken          string             `bson:"bearerToken" json:"bearerToken"`
-	AdminAPIKey          string             `bson:"adminApiKey" json:"adminApiKey"`
+	AdminAPIKey          string             `bson:"adminApiKey" json:"adminApiKey,omitempty"` // legacy; prefer CustomHeaders
+	CustomHeaders        []HeaderKV         `bson:"customHeaders" json:"customHeaders"`
 	WebhookURL           string             `bson:"webhookUrl,omitempty" json:"webhookUrl,omitempty"`
 	ActiveTenant         *ActiveTenant      `bson:"activeTenant,omitempty" json:"activeTenant,omitempty"`
 	AuthServerURL        string             `bson:"authServerUrl" json:"authServerUrl"`

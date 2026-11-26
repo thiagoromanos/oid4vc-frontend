@@ -24,7 +24,7 @@ export default function App() {
   const [config, setConfig] = useState({
     acapyUrl: 'http://issuer:3001',
     bearerToken: '',
-    adminApiKey: ''
+    customHeaders: []
   });
   const [storedCreds, setStoredCreds] = useState([]);
   const [didRecords, setDidRecords] = useState([]);

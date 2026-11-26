@@ -12,10 +12,11 @@ import (
 )
 
 type AcapyClient struct {
-	BaseURL     string
-	BearerToken string
-	AdminAPIKey string
-	HTTPClient  *http.Client
+	BaseURL       string
+	BearerToken   string
+	AdminAPIKey   string // legacy fallback when CustomHeaders omit apikey
+	CustomHeaders []HeaderKV
+	HTTPClient    *http.Client
 }
 
 func getAcapyClient(ctx context.Context, customConfig *Config) (*AcapyClient, *Config, error) {
@@ -41,10 +42,11 @@ func getAcapyClient(ctx context.Context, customConfig *Config) (*AcapyClient, *C
 	}
 
 	return &AcapyClient{
-		BaseURL:     baseURL,
-		BearerToken: token,
-		AdminAPIKey: cfg.AdminAPIKey,
-		HTTPClient:  client,
+		BaseURL:       baseURL,
+		BearerToken:   token,
+		AdminAPIKey:   cfg.AdminAPIKey,
+		CustomHeaders: cfg.CustomHeaders,
+		HTTPClient:    client,
 	}, cfg, nil
 }
 
@@ -69,7 +71,20 @@ func (c *AcapyClient) DoRequest(ctx context.Context, method, path string, body i
 	if c.BearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.BearerToken)
 	}
-	if c.AdminAPIKey != "" {
+
+	hasApikey := false
+	for _, h := range c.CustomHeaders {
+		name := strings.TrimSpace(h.Name)
+		if name == "" {
+			continue
+		}
+		req.Header.Set(name, h.Value)
+		if strings.EqualFold(name, "apikey") {
+			hasApikey = true
+		}
+	}
+	// Legacy: AdminAPIKey still set on older configs that have not been re-saved
+	if c.AdminAPIKey != "" && !hasApikey {
 		req.Header.Set("apikey", c.AdminAPIKey)
 	}
 

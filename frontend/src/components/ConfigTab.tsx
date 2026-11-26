@@ -2,10 +2,24 @@ import React, { useState } from 'react';
 import { Server, Key, UserPlus, Copy, CheckCircle, ShieldAlert, Sparkles, Terminal } from 'lucide-react';
 import axios from 'axios';
 
+function initialCustomHeaders(config) {
+  if (Array.isArray(config.customHeaders) && config.customHeaders.length > 0) {
+    return config.customHeaders.map((h) => ({
+      name: h.name || '',
+      value: h.value || '',
+    }));
+  }
+  // Seed from legacy adminApiKey so existing setups remain editable
+  if (config.adminApiKey) {
+    return [{ name: 'apikey', value: config.adminApiKey }];
+  }
+  return [];
+}
+
 export default function ConfigTab({ config, fetchConfig }) {
   const [acapyUrl, setAcapyUrl] = useState(config.acapyUrl || 'http://issuer:3001');
   const [bearerToken, setBearerToken] = useState(config.bearerToken || '');
-  const [adminApiKey, setAdminApiKey] = useState(config.adminApiKey || '');
+  const [customHeaders, setCustomHeaders] = useState(() => initialCustomHeaders(config));
   // Auth-server config
   const [authServerUrl, setAuthServerUrl] = useState(config.authServerUrl || '');
   const [authServerAdminToken, setAuthServerAdminToken] = useState(config.authServerAdminToken || '');
@@ -27,6 +41,23 @@ export default function ConfigTab({ config, fetchConfig }) {
   const [tenantResult, setTenantResult] = useState(null);
   const [copiedToken, setCopiedToken] = useState(false);
 
+  const sanitizedHeaders = () =>
+    customHeaders
+      .map((h) => ({ name: (h.name || '').trim(), value: h.value || '' }))
+      .filter((h) => h.name !== '');
+
+  const updateHeader = (index, field, value) => {
+    setCustomHeaders((prev) => prev.map((h, i) => (i === index ? { ...h, [field]: value } : h)));
+  };
+
+  const addHeader = () => {
+    setCustomHeaders((prev) => [...prev, { name: '', value: '' }]);
+  };
+
+  const removeHeader = (index) => {
+    setCustomHeaders((prev) => prev.filter((_, i) => i !== index));
+  };
+
   const handleSaveConfig = async (e) => {
     e.preventDefault();
     setSavingConfig(true);
@@ -35,7 +66,7 @@ export default function ConfigTab({ config, fetchConfig }) {
       await axios.post('/api/config', {
         acapyUrl,
         bearerToken,
-        adminApiKey,
+        customHeaders: sanitizedHeaders(),
         webhookUrl: walletWebhook,
         authServerUrl,
         authServerAdminToken,
@@ -63,7 +94,7 @@ export default function ConfigTab({ config, fetchConfig }) {
         label: walletLabel,
         wallet_type: walletType,
         acapyUrl: acapyUrl,
-        adminApiKey: adminApiKey,
+        customHeaders: sanitizedHeaders(),
         wallet_webhook: walletWebhook,
         // Pass auth-server params so backend can run the full setup sequence
         authServerUrl,
@@ -156,16 +187,6 @@ export default function ConfigTab({ config, fetchConfig }) {
               <span className="label-hint">Base URL of your ACA-Py instance</span>
             </div>
 
-            <div className="form-group">
-              <label>Admin API Key (X-API-Key) <span className="label-hint">Optional</span></label>
-              <input
-                type="password"
-                value={adminApiKey}
-                onChange={(e) => setAdminApiKey(e.target.value)}
-                placeholder="Admin API key if enabled on ACA-Py"
-              />
-            </div>
-
             <div className="form-group full-width">
               <label>Bearer Token (JWT / Subwallet Auth Token)</label>
               <input
@@ -175,6 +196,47 @@ export default function ConfigTab({ config, fetchConfig }) {
                 placeholder="eyJhbGciOi..."
               />
               <span className="label-hint">Used in Authorization header for tenant endpoints. You can also generate one below.</span>
+            </div>
+
+            <div className="form-group full-width">
+              <label>
+                Request Headers
+                <span className="label-hint">Optional — applied to ACA-Py requests</span>
+              </label>
+              {customHeaders.length === 0 && (
+                <span className="label-hint">No custom headers. Add one below (e.g. apikey).</span>
+              )}
+              <div className="header-rows">
+                {customHeaders.map((header, index) => (
+                  <div className="header-row" key={index}>
+                    <input
+                      type="text"
+                      value={header.name}
+                      onChange={(e) => updateHeader(index, 'name', e.target.value)}
+                      placeholder="Header name"
+                      aria-label={`Header name ${index + 1}`}
+                    />
+                    <input
+                      type="text"
+                      value={header.value}
+                      onChange={(e) => updateHeader(index, 'value', e.target.value)}
+                      placeholder="Header value"
+                      aria-label={`Header value ${index + 1}`}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => removeHeader(index)}
+                      aria-label={`Remove header ${index + 1}`}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addHeader} style={{ alignSelf: 'flex-start' }}>
+                Add a new header
+              </button>
             </div>
           </div>
 

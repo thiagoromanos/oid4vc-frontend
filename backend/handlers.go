@@ -385,6 +385,30 @@ func handleGetConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, config)
 }
 
+// parseCustomHeaders extracts [{name,value}, ...] from a request body field.
+// Empty names are skipped; returns an empty slice (never nil) when the key is present.
+func parseCustomHeaders(raw interface{}) ([]HeaderKV, bool) {
+	arr, ok := raw.([]interface{})
+	if !ok {
+		return nil, false
+	}
+	out := make([]HeaderKV, 0, len(arr))
+	for _, item := range arr {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		value, _ := m["value"].(string)
+		out = append(out, HeaderKV{Name: name, Value: value})
+	}
+	return out, true
+}
+
 func handlePostConfig(c *gin.Context) {
 	var body map[string]interface{}
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -404,8 +428,9 @@ func handlePostConfig(c *gin.Context) {
 	if val, ok := body["bearerToken"].(string); ok {
 		config.BearerToken = val
 	}
-	if val, ok := body["adminApiKey"].(string); ok {
-		config.AdminAPIKey = val
+	if headers, ok := parseCustomHeaders(body["customHeaders"]); ok {
+		config.CustomHeaders = headers
+		config.AdminAPIKey = "" // clear legacy field so sources do not fight
 	}
 	if val, ok := body["webhookUrl"].(string); ok {
 		config.WebhookURL = val
@@ -487,9 +512,14 @@ func handleCreateTenant(c *gin.Context) {
 		targetURL = val
 	}
 
-	targetAdminKey := config.AdminAPIKey
-	if val, ok := reqBody["adminApiKey"].(string); ok {
-		targetAdminKey = val
+	targetHeaders := config.CustomHeaders
+	if headers, ok := parseCustomHeaders(reqBody["customHeaders"]); ok {
+		targetHeaders = headers
+	}
+	// Legacy fallback for older configs that still only have adminApiKey
+	targetAdminKey := ""
+	if len(targetHeaders) == 0 {
+		targetAdminKey = config.AdminAPIKey
 	}
 
 	resolvedAuthServerURL := config.AuthServerURL
@@ -514,8 +544,9 @@ func handleCreateTenant(c *gin.Context) {
 	}
 
 	customCfg := &Config{
-		AcapyURL:    targetURL,
-		AdminAPIKey: targetAdminKey,
+		AcapyURL:      targetURL,
+		AdminAPIKey:   targetAdminKey,
+		CustomHeaders: targetHeaders,
 	}
 	acapyClient, _, err := getAcapyClient(c.Request.Context(), customCfg)
 	if err != nil {
@@ -614,10 +645,11 @@ func handleCreateTenant(c *gin.Context) {
 	logEntry("Step 2 OK — token obtained", nil)
 
 	tenantClient := &AcapyClient{
-		BaseURL:     strings.TrimRight(targetURL, "/"),
-		BearerToken: token,
-		AdminAPIKey: targetAdminKey,
-		HTTPClient:  &http.Client{Timeout: 15 * time.Second},
+		BaseURL:       strings.TrimRight(targetURL, "/"),
+		BearerToken:   token,
+		AdminAPIKey:   targetAdminKey,
+		CustomHeaders: targetHeaders,
+		HTTPClient:    &http.Client{Timeout: 15 * time.Second},
 	}
 
 	// ── STEPS 3-5: Auth-server setup (optional) ──
@@ -835,8 +867,9 @@ func handleCreateTenant(c *gin.Context) {
 	// Persist to MongoDB Config
 	logEntry("Saving tenant + auth config to database", nil)
 	config.AcapyURL = targetURL
-	if targetAdminKey != "" {
-		config.AdminAPIKey = targetAdminKey
+	if targetHeaders != nil {
+		config.CustomHeaders = targetHeaders
+		config.AdminAPIKey = ""
 	}
 	config.BearerToken = token
 	config.ActiveTenant = &ActiveTenant{
