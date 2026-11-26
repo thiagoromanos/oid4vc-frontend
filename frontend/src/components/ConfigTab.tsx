@@ -73,7 +73,9 @@ export default function ConfigTab({ config, fetchConfig }) {
         tenantSecret,
       });
       setTenantResult(res.data);
-      setBearerToken(res.data.token);
+      if (res.data.token) {
+        setBearerToken(res.data.token);
+      }
       fetchConfig();
     } catch (err) {
       setTenantResult({ error: err.response?.data?.error || err.message, logs: err.response?.data?.logs });
@@ -87,6 +89,39 @@ export default function ConfigTab({ config, fetchConfig }) {
     setCopiedToken(true);
     setTimeout(() => setCopiedToken(false), 2000);
   };
+
+  const AUTH_STEP_META = {
+    tenantError: { step: 3, label: 'Auth-server tenant creation' },
+    keyError: { step: 4, label: 'Signing key creation' },
+    clientError: { step: 5, label: 'OAuth client creation' },
+    issuerConfigError: { step: 6, label: 'Issuer configuration' },
+    didError: { step: 7, label: 'Signing DID creation' },
+    mdocSigningKeyError: { step: 8, label: 'mDOC signing key import' },
+    mdocTrustAnchorError: { step: 9, label: 'mDOC trust anchor registration' },
+  };
+
+  const tenantStepErrors = tenantResult?.authStepResults
+    ? Object.entries(tenantResult.authStepResults)
+        .filter(([key, value]) => key.endsWith('Error') && value)
+        .map(([key, value]) => {
+          const meta = AUTH_STEP_META[key] || { step: null, label: key };
+          return { key, step: meta.step, label: meta.label, error: value };
+        })
+        .sort((a, b) => (a.step ?? 99) - (b.step ?? 99))
+    : [];
+  const tenantFailed = Boolean(tenantResult?.error) || tenantStepErrors.length > 0;
+  const fatalStepFromLogs = (() => {
+    if (!tenantResult?.error || !Array.isArray(tenantResult.logs)) return null;
+    for (const entry of tenantResult.logs) {
+      const match = String(entry).match(/Fatal error step\s+(\d+)/i) || String(entry).match(/\bStep\s+(\d+)\b/i);
+      if (match) return Number(match[1]);
+    }
+    return null;
+  })();
+  const failedStepSummary = [
+    ...tenantStepErrors.map((e) => (e.step != null ? `Step ${e.step}` : e.label)),
+    ...(fatalStepFromLogs != null && tenantStepErrors.length === 0 ? [`Step ${fatalStepFromLogs}`] : []),
+  ].join(', ');
 
   return (
     <div className="tab-content">
@@ -150,8 +185,11 @@ export default function ConfigTab({ config, fetchConfig }) {
               <span className="label-hint" style={{ textTransform: 'none' }}>Optional — used during tenant creation</span>
             </p>
             <div className="form-grid">
-              <div className="form-group">
-                <label>Auth-Server Internal URL</label>
+              <div className="form-group full-width">
+                <label>
+                  Auth-Server Internal URL
+                  <span className="label-hint">AUTH_SERVER_URL</span>
+                </label>
                 <input
                   type="text"
                   value={authServerUrl}
@@ -161,8 +199,11 @@ export default function ConfigTab({ config, fetchConfig }) {
                 <span className="label-hint">Admin API base URL (e.g. port 9000)</span>
               </div>
 
-              <div className="form-group">
-                <label>Auth-Server Admin Token</label>
+              <div className="form-group full-width">
+                <label>
+                  Auth-Server Admin Token
+                  <span className="label-hint">AUTH_SERVER_ADMIN_TOKEN</span>
+                </label>
                 <input
                   type="password"
                   value={authServerAdminToken}
@@ -172,8 +213,11 @@ export default function ConfigTab({ config, fetchConfig }) {
                 <span className="label-hint">Bearer token for auth-server admin API</span>
               </div>
 
-              <div className="form-group">
-                <label>Auth-Server Public URL</label>
+              <div className="form-group full-width">
+                <label>
+                  Auth-Server Public URL
+                  <span className="label-hint">AUTH_SERVER_PUBLIC_URL</span>
+                </label>
                 <input
                   type="text"
                   value={authServerPublicUrl}
@@ -183,8 +227,11 @@ export default function ConfigTab({ config, fetchConfig }) {
                 <span className="label-hint">Public base URL reachable by wallets (ngrok / reverse proxy)</span>
               </div>
 
-              <div className="form-group">
-                <label>Auth-Server Private URL</label>
+              <div className="form-group full-width">
+                <label>
+                  Auth-Server Private URL
+                  <span className="label-hint">AUTH_SERVER_PRIVATE_URL</span>
+                </label>
                 <input
                   type="text"
                   value={authServerPrivateUrl}
@@ -194,8 +241,11 @@ export default function ConfigTab({ config, fetchConfig }) {
                 <span className="label-hint">Private base URL used by ACA-Py internally (e.g. port 9001)</span>
               </div>
 
-              <div className="form-group">
-                <label>Tenant Secret (client_secret)</label>
+              <div className="form-group full-width">
+                <label>
+                  Tenant Secret (client_secret)
+                  <span className="label-hint">TENANT_SECRET</span>
+                </label>
                 <input
                   type="password"
                   value={tenantSecret}
@@ -285,73 +335,86 @@ export default function ConfigTab({ config, fetchConfig }) {
 
         {tenantResult && (
           <div className="attributes-section" style={{ marginTop: '24px' }}>
-            {tenantResult.error ? (
-              <>
-                <div className="banner banner-error">
+            <div
+              className={`banner ${tenantFailed ? 'banner-error' : 'banner-success'}`}
+              style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '12px' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {tenantFailed ? (
                   <ShieldAlert className="w-5 h-5" />
-                  <div>
-                    <strong>Tenant Creation Failed:</strong>
-                    <pre style={{ marginTop: '8px' }}>{JSON.stringify(tenantResult.error, null, 2)}</pre>
-                  </div>
-                </div>
-                {tenantResult.logs && tenantResult.logs.length > 0 && (
-                  <div style={{ marginTop: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', color: '#94a3b8' }}>
-                      <Terminal className="w-4 h-4" />
-                      <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>Setup Log</span>
-                    </div>
-                    <pre style={{ background: '#090d16', border: '1px solid #1e293b', borderRadius: '6px', padding: '12px', fontSize: '0.78rem', color: '#94a3b8', overflowX: 'auto', maxHeight: '260px', overflowY: 'auto' }}>
-                      {tenantResult.logs.join('\n')}
-                    </pre>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="banner banner-success" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                ) : (
                   <CheckCircle className="w-5 h-5 text-emerald-400" />
-                  <strong style={{ fontSize: '1rem' }}>Tenant Provisioned Successfully!</strong>
-                </div>
+                )}
+                <strong style={{ fontSize: '1rem' }}>
+                  {tenantFailed
+                    ? failedStepSummary
+                      ? `Tenant Creation Failed (${failedStepSummary})`
+                      : 'Tenant Creation Failed'
+                    : 'Tenant Provisioned Successfully!'}
+                </strong>
+              </div>
 
+              {tenantResult.error && (
+                <pre style={{ width: '100%', margin: 0 }}>
+                  {`${fatalStepFromLogs != null ? `Step ${fatalStepFromLogs}: ` : ''}${typeof tenantResult.error === 'string' ? tenantResult.error : JSON.stringify(tenantResult.error, null, 2)}`}
+                </pre>
+              )}
+
+              {tenantStepErrors.length > 0 && (
+                <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {tenantStepErrors.map((item) => (
+                    <pre key={item.key} style={{ width: '100%', margin: 0 }}>
+                      {`Step ${item.step ?? '?'}: ${item.label}\n${typeof item.error === 'string' ? item.error : JSON.stringify(item.error, null, 2)}`}
+                    </pre>
+                  ))}
+                </div>
+              )}
+
+              {(tenantResult.wallet_id || tenantResult.token) && (
                 <div style={{ width: '100%' }}>
-                  <p style={{ fontSize: '0.85rem', marginBottom: '6px', color: '#94a3b8' }}>
-                    <strong>Wallet ID:</strong> {tenantResult.wallet_id}
-                  </p>
+                  {tenantResult.wallet_id && (
+                    <p style={{ fontSize: '0.85rem', marginBottom: '6px', color: '#94a3b8' }}>
+                      <strong>Wallet ID:</strong> {tenantResult.wallet_id}
+                    </p>
+                  )}
                   {tenantResult.authStepResults?.mdocSigningKey?.id && (
                     <p style={{ fontSize: '0.85rem', marginBottom: '6px', color: '#38bdf8' }}>
                       <strong>mDOC Signing Key ID:</strong> {tenantResult.authStepResults.mdocSigningKey.id}
                     </p>
                   )}
-                  <label style={{ marginBottom: '6px', color: '#f8fafc' }}>
-                    Generated Bearer Token:
-                  </label>
-                  <div className="input-with-button">
-                    <input type="text" readOnly value={tenantResult.token} style={{ background: '#090d16', color: '#38bdf8' }} />
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => copyToClipboard(tenantResult.token)}
-                    >
-                      {copiedToken ? <CheckCircle className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                      {copiedToken ? 'Copied!' : 'Copy Token'}
-                    </button>
-                  </div>
+                  {tenantResult.token && (
+                    <>
+                      <label style={{ marginBottom: '6px', color: '#f8fafc' }}>
+                        Generated Bearer Token:
+                      </label>
+                      <div className="input-with-button">
+                        <input type="text" readOnly value={tenantResult.token} style={{ background: '#090d16', color: '#38bdf8' }} />
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => copyToClipboard(tenantResult.token)}
+                        >
+                          {copiedToken ? <CheckCircle className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                          {copiedToken ? 'Copied!' : 'Copy Token'}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
+              )}
 
-                {/* Step-by-step log */}
-                {tenantResult.logs && tenantResult.logs.length > 0 && (
-                  <div style={{ width: '100%' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', color: '#94a3b8' }}>
-                      <Terminal className="w-4 h-4" />
-                      <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>Setup Log</span>
-                    </div>
-                    <pre style={{ background: '#090d16', border: '1px solid #1e293b', borderRadius: '6px', padding: '12px', fontSize: '0.78rem', color: '#94a3b8', overflowX: 'auto', maxHeight: '260px', overflowY: 'auto' }}>
-                      {tenantResult.logs.join('\n')}
-                    </pre>
+              {tenantResult.logs && tenantResult.logs.length > 0 && (
+                <div style={{ width: '100%' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', color: '#94a3b8' }}>
+                    <Terminal className="w-4 h-4" />
+                    <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>Setup Log</span>
                   </div>
-                )}
-              </div>
-            )}
+                  <pre style={{ background: '#090d16', border: '1px solid #1e293b', borderRadius: '6px', padding: '12px', fontSize: '0.78rem', color: '#94a3b8', overflowX: 'auto', maxHeight: '260px', overflowY: 'auto' }}>
+                    {tenantResult.logs.join('\n')}
+                  </pre>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
